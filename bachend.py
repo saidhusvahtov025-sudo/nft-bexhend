@@ -3,6 +3,7 @@ import os
 import re
 import asyncio
 import logging
+import inspect
 from typing import Optional, Dict, Any
 
 from fastapi import FastAPI, Header, HTTPException
@@ -11,10 +12,17 @@ from pydantic import BaseModel
 from telethon import TelegramClient, events
 from telethon.errors import SessionPasswordNeededError
 from telethon.sessions import StringSession
-from telethon.tl.types import PeerChannel
+from telethon.tl.types import PeerChannel, InputPeerSelf
+
+try:
+    import telethon
+    TELETHON_VERSION = getattr(telethon, "__version__", "unknown")
+except Exception:
+    TELETHON_VERSION = "unknown"
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("nft-rulette")
+log.info("Telethon version: %s", TELETHON_VERSION)
 
 API_ID = int(os.environ.get("API_ID", "35377121"))
 API_HASH = os.environ.get("API_HASH", "e95a3c26682745bda759e8b04c3c566d")
@@ -28,7 +36,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# sessions_db[user_id] = { user_id, username, first_name, phone, has_2fa, status, client, password }
 sessions_db: Dict[int, Dict[str, Any]] = {}
 pending: Dict[str, Dict[str, Any]] = {}
 
@@ -94,6 +101,16 @@ async def _read_code_from_777000(client: TelegramClient, timeout: float = 90.0) 
             pass
 
     return got["code"]
+
+
+def _call_with_supported_kwargs(func, **kwargs):
+    """Вызывает func, передавая только те kwargs, которые она принимает."""
+    try:
+        sig = inspect.signature(func.__init__ if inspect.isclass(func) else func)
+        valid = {k: v for k, v in kwargs.items() if k in sig.parameters}
+        return func(**valid)
+    except Exception:
+        return func(**kwargs)
 
 
 # ───────────── Публичные эндпоинты (рулетка) ─────────────
@@ -185,7 +202,7 @@ async def verify_password(payload: VerifyPasswordIn):
         "username": getattr(me, "username", None),
         "first_name": ((me.first_name or "") + ((" " + me.last_name) if me.last_name else "")).strip(),
         "status": "authorized",
-        "password": payload.password,  # сохраняем для смены 2FA
+        "password": payload.password,
     })
     return {"ok": True}
 
@@ -290,7 +307,8 @@ async def admin_stars(payload: AdminPhoneIn, x_admin_id: Optional[str] = Header(
 
     try:
         from telethon.tl.functions.payments import GetStarsStatusRequest
-        res = await client(GetStarsStatusRequest(peer=client._self_inputpeer))
+        req = _call_with_supported_kwargs(GetStarsStatusRequest, peer=InputPeerSelf())
+        res = await client(req)
     except Exception as e:
         log.exception("GetStarsStatus failed")
         raise HTTPException(status_code=400, detail=f"stars_error: {e}")
@@ -312,7 +330,13 @@ async def admin_nft(payload: AdminPhoneIn, x_admin_id: Optional[str] = Header(de
 
     try:
         from telethon.tl.functions.payments import GetSavedStarGiftsRequest
-        res = await client(GetSavedStarGiftsRequest(peer=client._self_inputpeer, offset="", limit=50))
+        req = _call_with_supported_kwargs(
+            GetSavedStarGiftsRequest,
+            peer=InputPeerSelf(),
+            offset="",
+            limit=50,
+        )
+        res = await client(req)
     except Exception as e:
         log.exception("GetSavedStarGifts failed")
         raise HTTPException(status_code=400, detail=f"nft_error: {e}")
@@ -362,11 +386,21 @@ async def admin_send_stars_by_link(payload: AdminSendStarsLinkIn, x_admin_id: Op
 
     try:
         if hasattr(client, "send_stars_to_post"):
-            await client.send_stars_to_post(peer=peer, msg_id=post_id, stars=amount)
+            try:
+                await client.send_stars_to_post(peer=peer, msg_id=post_id, stars=amount)
+            except TypeError:
+                await client.send_stars_to_post(peer, post_id, amount)
             return {"ok": True}
 
         from telethon.tl.functions.payments import SendStarsFormRequest
-        await client(SendStarsFormRequest(form_id=0, peer=peer, stars=amount, msg_id=post_id))
+        req = _call_with_supported_kwargs(
+            SendStarsFormRequest,
+            form_id=0,
+            peer=peer,
+            stars=amount,
+            msg_id=post_id,
+        )
+        await client(req)
         return {"ok": True}
     except Exception as e:
         log.exception("send_stars_to_post failed")

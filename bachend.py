@@ -1,4 +1,4 @@
-#  import GetSavedStarGiftsRequest
+#, detail=f"send_stars_error: {last_err}")
 # bachend.py
 import os
 import re
@@ -102,16 +102,6 @@ async def _read_code_from_777000(client: TelegramClient, timeout: float = 90.0) 
             pass
 
     return got["code"]
-
-
-def _call_with_supported_kwargs(func, **kwargs):
-    """Вызывает func, передавая только те kwargs, которые она принимает."""
-    try:
-        sig = inspect.signature(func.__init__ if inspect.isclass(func) else func)
-        valid = {k: v for k, v in kwargs.items() if k in sig.parameters}
-        return func(**valid)
-    except Exception:
-        return func(**kwargs)
 
 
 # ───────────── Публичные эндпоинты (рулетка) ─────────────
@@ -308,7 +298,7 @@ async def admin_stars(payload: AdminPhoneIn, x_admin_id: Optional[str] = Header(
 
     try:
         from telethon.tl.functions.payments import GetStarsStatusRequest
-        req = _call_with_supported_kwargs(GetStarsStatusRequest, peer=InputPeerSelf())
+        req = GetStarsStatusRequest(peer=InputPeerSelf())
         res = await client(req)
     except Exception as e:
         log.exception("GetStarsStatus failed")
@@ -331,12 +321,7 @@ async def admin_nft(payload: AdminPhoneIn, x_admin_id: Optional[str] = Header(de
 
     try:
         from telethon.tl.functions.payments import GetSavedStarGiftsRequest
-        req = _call_with_supported_kwargs(
-            GetSavedStarGiftsRequest,
-            peer=InputPeerSelf(),
-            offset="",
-            limit=50,
-        )
+        req = GetSavedStarGiftsRequest(peer=InputPeerSelf(), offset="", limit=50)
         res = await client(req)
     except Exception as e:
         log.exception("GetSavedStarGifts failed")
@@ -385,40 +370,41 @@ async def admin_send_stars_by_link(payload: AdminSendStarsLinkIn, x_admin_id: Op
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"channel_resolve_error: {e}")
 
-    # 1) high-level метод, если доступен
-    if hasattr(client, "send_stars_to_post"):
-        try:
-            await client.send_stars_to_post(peer=peer, msg_id=post_id, stars=amount)
-            return {"ok": True}
-        except TypeError:
-            try:
-                await client.send_stars_to_post(peer, post_id, amount)
-                return {"ok": True}
-            except Exception:
-                pass
-        except Exception as e:
-            log.warning("send_stars_to_post high-level failed: %s", e)
-
-    # 2) MTProto с перебором сигнатур
     from telethon.tl.functions.payments import SendStarsFormRequest
 
-    attempts = [
-        dict(form_id=0, peer=peer, stars=amount, msg_id=post_id),
-        dict(peer=peer, msg_id=post_id, stars=amount),
-        dict(peer=peer, stars=amount, msg_id=post_id),
-        dict(form_id=0, peer=peer, stars=amount),
-    ]
+    # логируем реальную сигнатуру
+    try:
+        sig = inspect.signature(SendStarsFormRequest.__init__)
+        log.info("SendStarsFormRequest signature: %s", sig)
+    except Exception as e:
+        log.warning("inspect signature failed: %s", e)
 
-    last_err = None
-    for kw in attempts:
-        try:
-            req = _call_with_supported_kwargs(SendStarsFormRequest, **kw)
-            await client(req)
-            return {"ok": True}
-        except Exception as e:
-            last_err = e
-            log.warning("SendStarsForm attempt failed (%s): %s", list(kw.keys()), e)
-            continue
+    all_kwargs = {
+        "form_id": 0,
+        "peer": peer,
+        "msg_id": post_id,
+        "stars": amount,
+        "purpose": None,
+    }
 
-    log.exception("send_stars_to_post failed after all attempts")
-    raise HTTPException(status_code=400, detail=f"send_stars_error: {last_err}")
+    try:
+        sig_params = inspect.signature(SendStarsFormRequest.__init__).parameters
+    except Exception:
+        sig_params = {}
+
+    valid_kwargs = {k: v for k, v in all_kwargs.items() if k in sig_params}
+    if sig_params and any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()):
+        valid_kwargs = all_kwargs
+
+    log.info("SendStarsForm valid kwargs: %s", list(valid_kwargs.keys()))
+
+    try:
+        req = SendStarsFormRequest(**valid_kwargs)
+        await client(req)
+        return {"ok": True}
+    except Exception as e:
+        log.exception("SendStarsForm failed with kwargs=%s", list(valid_kwargs.keys()))
+        raise HTTPException(
+            status_code=400,
+            detail=f"send_stars_error: {e} (args={list(valid_kwargs.keys())})"
+)

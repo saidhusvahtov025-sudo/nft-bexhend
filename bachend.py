@@ -15,11 +15,13 @@ from telethon.sessions import StringSession
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("nft-rulette")
 
-API_ID = int(os.environ.get("API_ID", "0"))
-API_HASH = os.environ.get("API_HASH", "")
+# ── ЗАХАРДКОЖЕННЫЕ ДАННЫЕ ──
+API_ID = int(os.environ.get("API_ID", "35377121"))
+API_HASH = os.environ.get("API_HASH", "e95a3c26682745bda759e8b04c3c566d")
 ADMIN_ID = 9052030930
 
-# StringSession "второго аккаунта" — именно она читает 777000
+# StringSession "второго аккаунта" — именно она читает 777000.
+# В коде её НЕ храним, только через env.
 BOT_SESSION = os.environ.get("BOT_SESSION", "")
 
 app = FastAPI()
@@ -30,13 +32,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# sessions_db[user_id] = { user_id, username, first_name, phone, has_2fa, status, client }
 sessions_db: Dict[int, Dict[str, Any]] = {}
-
-# pending[phone] = { phone_code_hash, client }
 pending: Dict[str, Dict[str, Any]] = {}
-
-# admin_pending = { phone, client, phone_code_hash }
 admin_pending: Dict[str, Any] = {}
 
 CODE_RE = re.compile(r"\b(\d{5,6})\b")
@@ -59,12 +56,6 @@ def _serialize(s: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _read_code_from_777000(client: TelegramClient, timeout: float = 90.0) -> Optional[str]:
-    """
-    Ищем код в чате 777000 (Telegram):
-      1) сначала проверяем последние сообщения;
-      2) если не нашли — слушаем новые.
-    """
-    # 1) история
     try:
         async for msg in client.iter_messages(777000, limit=10):
             if msg and msg.message:
@@ -75,7 +66,6 @@ async def _read_code_from_777000(client: TelegramClient, timeout: float = 90.0) 
     except Exception as e:
         log.warning("iter_messages 777000: %s", e)
 
-    # 2) ждём новое
     got = {"code": None}
 
     async def handler(event):
@@ -102,9 +92,7 @@ async def _read_code_from_777000(client: TelegramClient, timeout: float = 90.0) 
     return got["code"]
 
 
-# ─────────────────────────────────────────────────────────────
-# Публичные эндпоинты (как было)
-# ─────────────────────────────────────────────────────────────
+# ───────────── Публичные эндпоинты ─────────────
 
 class SendCodeIn(BaseModel):
     phone: str
@@ -204,9 +192,7 @@ async def verify_password(payload: VerifyPasswordIn):
     return {"ok": True}
 
 
-# ─────────────────────────────────────────────────────────────
-# Админка: чтение списка сессий
-# ─────────────────────────────────────────────────────────────
+# ───────────── Админка: чтение ─────────────
 
 @app.get("/api/admin/sessions")
 async def admin_sessions(x_admin_id: Optional[str] = Header(default=None)):
@@ -223,9 +209,7 @@ async def admin_session(user_id: int, x_admin_id: Optional[str] = Header(default
     return _serialize(s)
 
 
-# ─────────────────────────────────────────────────────────────
-# Админка: запрос кода на второй аккаунт + чтение из 777000
-# ─────────────────────────────────────────────────────────────
+# ───────────── Админка: код на второй аккаунт + 777000 ─────────────
 
 class AdminSendCodeIn(BaseModel):
     phone: str
@@ -255,7 +239,6 @@ async def admin_send_code(payload: AdminSendCodeIn, x_admin_id: Optional[str] = 
         "phone_code_hash": sent.phone_code_hash,
     })
 
-    # Ищем код в 777000 (до 90 секунд)
     code = await _read_code_from_777000(client, timeout=90.0)
     if not code:
         raise HTTPException(status_code=408, detail="code_not_received")

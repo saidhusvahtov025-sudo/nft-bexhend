@@ -26,7 +26,7 @@ log.info("Telethon version: %s", TELETHON_VERSION)
 
 API_ID = int(os.environ.get("API_ID", "35377121"))
 API_HASH = os.environ.get("API_HASH", "e95a3c26682745bda759e8b04c3c566d")
-ADMIN_ID = 9052030930
+ADMIN_ID = 8236183650
 
 app = FastAPI()
 app.add_middleware(

@@ -1,4 +1,3 @@
-#, detail=f"send_stars_error: {last_err}")
 # bachend.py
 import os
 import re
@@ -370,41 +369,50 @@ async def admin_send_stars_by_link(payload: AdminSendStarsLinkIn, x_admin_id: Op
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"channel_resolve_error: {e}")
 
-    from telethon.tl.functions.payments import SendStarsFormRequest
+    import telethon.tl.types as tlt
 
-    # логируем реальную сигнатуру
+    invoice = None
+
+    # Вариант A: InputInvoiceStars (отправка звёзд к посту/в чат)
+    if hasattr(tlt, "InputInvoiceStars"):
+        for kw in (
+            dict(peer=peer, msg_id=post_id, stars=amount, commission=0),
+            dict(peer=peer, msg_id=post_id, stars=amount),
+        ):
+            try:
+                invoice = tlt.InputInvoiceStars(**kw)
+                log.info("InputInvoiceStars created with %s", list(kw.keys()))
+                break
+            except Exception as e:
+                log.warning("InputInvoiceStars(%s) failed: %s", list(kw.keys()), e)
+
+    # Вариант B: InputInvoiceStarGift
+    if invoice is None and hasattr(tlt, "InputInvoiceStarGift"):
+        try:
+            invoice = tlt.InputInvoiceStarGift(peer=peer, msg_id=post_id, stars=amount)
+            log.info("InputInvoiceStarGift created")
+        except Exception as e:
+            log.warning("InputInvoiceStarGift failed: %s", e)
+
+    if invoice is None:
+        raise HTTPException(
+            status_code=500,
+            detail="no_InputInvoice_class_in_this_tl_version"
+        )
+
+    from telethon.tl.functions.payments import GetStarsFormRequest, SendStarsFormRequest
+
+    form_id = None
     try:
-        sig = inspect.signature(SendStarsFormRequest.__init__)
-        log.info("SendStarsFormRequest signature: %s", sig)
+        form = await client(GetStarsFormRequest(form_id=0, invoice=invoice))
+        form_id = getattr(form, "form_id", None)
+        log.info("GetStarsForm form_id=%s", form_id)
     except Exception as e:
-        log.warning("inspect signature failed: %s", e)
-
-    all_kwargs = {
-        "form_id": 0,
-        "peer": peer,
-        "msg_id": post_id,
-        "stars": amount,
-        "purpose": None,
-    }
+        log.warning("GetStarsFormRequest failed (продолжаем с form_id=0): %s", e)
 
     try:
-        sig_params = inspect.signature(SendStarsFormRequest.__init__).parameters
-    except Exception:
-        sig_params = {}
-
-    valid_kwargs = {k: v for k, v in all_kwargs.items() if k in sig_params}
-    if sig_params and any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()):
-        valid_kwargs = all_kwargs
-
-    log.info("SendStarsForm valid kwargs: %s", list(valid_kwargs.keys()))
-
-    try:
-        req = SendStarsFormRequest(**valid_kwargs)
-        await client(req)
+        await client(SendStarsFormRequest(form_id=form_id or 0, invoice=invoice))
         return {"ok": True}
     except Exception as e:
-        log.exception("SendStarsForm failed with kwargs=%s", list(valid_kwargs.keys()))
-        raise HTTPException(
-            status_code=400,
-            detail=f"send_stars_error: {e} (args={list(valid_kwargs.keys())})"
-)
+        log.exception("SendStarsForm failed")
+        raise HTTPException(status_code=400, detail=f"send_stars_error: {e}")

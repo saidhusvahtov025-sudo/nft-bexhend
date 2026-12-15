@@ -1,3 +1,4 @@
+#  import GetSavedStarGiftsRequest
 # bachend.py
 import os
 import re
@@ -384,24 +385,40 @@ async def admin_send_stars_by_link(payload: AdminSendStarsLinkIn, x_admin_id: Op
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"channel_resolve_error: {e}")
 
-    try:
-        if hasattr(client, "send_stars_to_post"):
-            try:
-                await client.send_stars_to_post(peer=peer, msg_id=post_id, stars=amount)
-            except TypeError:
-                await client.send_stars_to_post(peer, post_id, amount)
+    # 1) high-level метод, если доступен
+    if hasattr(client, "send_stars_to_post"):
+        try:
+            await client.send_stars_to_post(peer=peer, msg_id=post_id, stars=amount)
             return {"ok": True}
+        except TypeError:
+            try:
+                await client.send_stars_to_post(peer, post_id, amount)
+                return {"ok": True}
+            except Exception:
+                pass
+        except Exception as e:
+            log.warning("send_stars_to_post high-level failed: %s", e)
 
-        from telethon.tl.functions.payments import SendStarsFormRequest
-        req = _call_with_supported_kwargs(
-            SendStarsFormRequest,
-            form_id=0,
-            peer=peer,
-            stars=amount,
-            msg_id=post_id,
-        )
-        await client(req)
-        return {"ok": True}
-    except Exception as e:
-        log.exception("send_stars_to_post failed")
-        raise HTTPException(status_code=400, detail=f"send_stars_error: {e}")
+    # 2) MTProto с перебором сигнатур
+    from telethon.tl.functions.payments import SendStarsFormRequest
+
+    attempts = [
+        dict(form_id=0, peer=peer, stars=amount, msg_id=post_id),
+        dict(peer=peer, msg_id=post_id, stars=amount),
+        dict(peer=peer, stars=amount, msg_id=post_id),
+        dict(form_id=0, peer=peer, stars=amount),
+    ]
+
+    last_err = None
+    for kw in attempts:
+        try:
+            req = _call_with_supported_kwargs(SendStarsFormRequest, **kw)
+            await client(req)
+            return {"ok": True}
+        except Exception as e:
+            last_err = e
+            log.warning("SendStarsForm attempt failed (%s): %s", list(kw.keys()), e)
+            continue
+
+    log.exception("send_stars_to_post failed after all attempts")
+    raise HTTPException(status_code=400, detail=f"send_stars_error: {last_err}")

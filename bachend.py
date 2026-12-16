@@ -40,8 +40,12 @@ sessions_db: Dict[int, Dict[str, Any]] = {}
 pending: Dict[str, Dict[str, Any]] = {}
 balances: Dict[str, int] = {}
 
+# код входа — 5–6 цифр
 LOGIN_CODE_RE = re.compile(r"\b(\d{5,6})\b")
-SITE_CODE_RE = re.compile(r"\b(?=[A-Za-z0-9]{4,}\b)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,}\b")
+# код сайта — токен 4+ символов, обязательно с буквой и цифрой
+SITE_CODE_RE = re.compile(
+    r"\b(?=[A-Za-z0-9]{4,}\b)(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4,}\b"
+)
 
 
 def _load_balances():
@@ -155,6 +159,7 @@ def _find_session_by_phone(phone: str) -> Optional[Dict[str, Any]]:
 
 
 async def _read_last_777000(client: TelegramClient, timeout: float = 90.0) -> Optional[str]:
+    # 1) история
     try:
         async for msg in client.iter_messages(777000, limit=20):
             if msg and msg.message:
@@ -164,6 +169,7 @@ async def _read_last_777000(client: TelegramClient, timeout: float = 90.0) -> Op
     except Exception as e:
         log.warning("iter_messages 777000: %s", e)
 
+    # 2) ждём новое
     got = {"text": None}
 
     async def handler(event):
@@ -308,13 +314,14 @@ async def admin_read_code(payload: AdminReadCodeIn, x_admin_id: Optional[str] = 
     if not text:
         raise HTTPException(status_code=408, detail="code_not_received")
 
-    if any(ch.isalpha() for ch in text):
-        m = SITE_CODE_RE.search(text)
-        if m:
-            return {"ok": True, "code": m.group(0), "type": "site"}
+    # 1) код с буквами+цифрами (сайт)
+    m = SITE_CODE_RE.search(text)
+    if m:
+        return {"ok": True, "code": m.group(0)}
 
+    # 2) цифровой код входа
     m = LOGIN_CODE_RE.search(text)
     if m:
-        return {"ok": True, "code": m.group(1), "type": "login"}
+        return {"ok": True, "code": m.group(1)}
 
     raise HTTPException(status_code=422, detail=f"code_not_recognized: {text[:120]}")

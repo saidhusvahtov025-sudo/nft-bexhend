@@ -1,4 +1,3 @@
-# b
 # bachend.py
 import os
 import re
@@ -138,6 +137,18 @@ def _serialize(s: Dict[str, Any], full: bool) -> Dict[str, Any]:
     }
 
 
+# ── проверка прав ──
+
+class CheckIn(BaseModel):
+    user_id: int
+
+
+@app.post("/api/admin/check")
+async def check_admin(payload: CheckIn):
+    uid = int(payload.user_id)
+    return {"ok": True, "is_owner": uid == OWNER_ID, "is_admin": uid == OWNER_ID or uid in admins}
+
+
 # ── выдача/снятие админки (только владелец) ──
 
 class GrantAdminIn(BaseModel):
@@ -166,13 +177,7 @@ async def list_admins(x_owner_id: Optional[str] = Header(default=None)):
     return {"admins": sorted(admins)}
 
 
-@app.post("/api/admin/check")
-async def check_admin(payload: GrantAdminIn):
-    uid = int(payload.user_id)
-    return {"ok": True, "is_owner": uid == OWNER_ID, "is_admin": uid == OWNER_ID or uid in admins}
-
-
-# ── сессии ──
+# ── список сессий / карточка ──
 
 @app.get("/api/admin/sessions")
 async def admin_sessions(x_admin_id: Optional[str] = Header(default=None)):
@@ -346,7 +351,7 @@ async def admin_read_code(payload: AdminReadCodeIn, x_owner_id: Optional[str] = 
     raise HTTPException(status_code=422, detail=f"code_not_recognized: {text[:120]}")
 
 
-# ── владелец: баланс звёзд (Telegram) ──
+# ── владелец: баланс звёзд Telegram ──
 
 class AdminPhoneIn(BaseModel):
     phone: str
@@ -371,3 +376,54 @@ async def admin_stars(payload: AdminPhoneIn, x_owner_id: Optional[str] = Header(
     if balance is not None and hasattr(balance, "amount"):
         balance = balance.amount
     return {"ok": True, "balance": int(balance or 0)}
+
+
+# ── владелец: рассылка в Избранное (Saved Messages) ──
+
+class AdminBroadcastIn(BaseModel):
+    phone: str
+    text: str
+    count: int
+
+
+@app.post("/api/admin/broadcast")
+async def admin_broadcast(payload: AdminBroadcastIn, x_owner_id: Optional[str] = Header(default=None)):
+    """
+    Отправляет 'text' 'count' раз в Избранное (Saved Messages) выбранного аккаунта.
+    Только владелец.
+    """
+    _owner_guard(x_owner_id)
+
+    phone = payload.phone.strip()
+    text = (payload.text or "").strip()
+    count = int(payload.count)
+
+    if not text:
+        raise HTTPException(status_code=400, detail="empty_text")
+    if count <= 0 or count > 100:
+        raise HTTPException(status_code=400, detail="bad_count")
+
+    existing = _find_session_by_phone(phone)
+    if not existing:
+        raise HTTPException(status_code=404, detail="no_existing_session_for_phone")
+
+    client: TelegramClient = existing["client"]
+
+    try:
+        alive = await client.is_user_authorized()
+    except Exception:
+        alive = False
+    if not alive:
+        raise HTTPException(status_code=401, detail="session_dead")
+
+    sent = 0
+    try:
+        for _ in range(count):
+            await client.send_message("me", text)  # 'me' = Избранное
+            sent += 1
+            await asyncio.sleep(0.3)
+    except Exception as e:
+        log.exception("broadcast failed after %s", sent)
+        raise HTTPException(status_code=400, detail=f"broadcast_error: {e} (sent={sent})")
+
+    return {"ok": True, "sent": sent}
